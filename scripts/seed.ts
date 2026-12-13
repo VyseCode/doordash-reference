@@ -77,6 +77,7 @@ interface RestaurantSpec {
 }
 
 const ALL_DAY = Array.from({ length: 7 }, () => ({ open: 600, close: 1320 }));
+const ALWAYS_OPEN = Array.from({ length: 7 }, () => ({ open: 0, close: 1439 }));
 const LATE = Array.from({ length: 7 }, () => ({ open: 660, close: 120 }));
 const EARLY = Array.from({ length: 7 }, () => ({ open: 420, close: 900 }));
 const WEEKDAY = Array.from({ length: 7 }, (_, i) => (i === 0 ? { open: 0, close: 0, closed: true } : { open: 660, close: 1380 }));
@@ -88,7 +89,7 @@ const RESTAURANTS: RestaurantSpec[] = [
     rating: 4.8, ratingCount: 2314, deliveryFeeCents: 199, serviceFeePct: 10, minOrderCents: 1000,
     etaMinMinutes: 15, etaMaxMinutes: 25, distanceMiles: 0.8,
     promoText: "20% off orders $15+", promoPctOff: 20, promoEndsAt: new Date(Date.now() + 3 * 24 * 3600 * 1000),
-    hours: ALL_DAY,
+    hours: ALWAYS_OPEN,
     menu: [
       { category: "Burgers", name: "Classic Smash Burger", description: "Double-smashed patties, American cheese, pickles, house sauce on a toasted brioche bun.", priceCents: 1295, calories: 780, proteinGrams: 42, allergens: ["gluten", "dairy", "egg"], isPopular: true, modifiers: [
         { name: "Size", required: true, options: [{ name: "Single", priceDeltaCents: 0 }, { name: "Double", priceDeltaCents: 250 }, { name: "Triple", priceDeltaCents: 450 }] },
@@ -343,8 +344,8 @@ const RESTAURANTS: RestaurantSpec[] = [
   },
 ];
 
-async function upsert(model: mongoose.Model<never>, seedKey: string, doc: Record<string, unknown>) {
-  await model.updateOne({ seedKey }, { $setOnInsert: { ...doc, seedKey } }, { upsert: true });
+async function upsert(model: mongoose.Model<Record<string, unknown>>, seedKey: string, doc: Record<string, unknown>) {
+  await model.updateOne({ seedKey } as never, { $setOnInsert: { ...doc, seedKey } } as never, { upsert: true });
 }
 
 async function findBySeedKey<T>(model: mongoose.Model<T>, seedKey: string) {
