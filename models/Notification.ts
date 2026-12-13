@@ -2,6 +2,7 @@ import { models, model, Schema, type InferSchemaType, type Model, type Types } f
 
 const notificationSchema = new Schema(
   {
+    seedKey: { type: String, unique: true, sparse: true },
     userId: { type: Schema.Types.ObjectId, ref: "User", required: true },
     type: { type: String, required: true },
     title: { type: String, required: true, maxlength: 120 },
