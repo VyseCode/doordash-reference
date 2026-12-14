@@ -26,6 +26,8 @@ interface RestaurantDetail {
   gradient: string;
   promoText: string;
   promoPctOff: number;
+  supportsPickup?: boolean;
+  pickupInstructions?: string;
   isOpen: boolean;
   isFavorite: boolean;
 }
@@ -166,7 +168,10 @@ export default function RestaurantPage() {
               <span aria-hidden="true" className="text-border-subtle">|</span>
               <span className="inline-flex items-center gap-1"><MapPinIcon size={14} /> {r.distanceMiles.toFixed(1)} mi</span>
               {r.minOrderCents > 0 ? <><span aria-hidden="true" className="text-border-subtle">|</span><span>{formatMoney(r.minOrderCents)} min</span></> : null}
+              <span aria-hidden="true" className="text-border-subtle">|</span>
+              <span>{r.supportsPickup === false ? "Delivery only" : "Pickup available · $0 fee"}</span>
             </div>
+            {r.supportsPickup !== false && r.pickupInstructions ? <p className="text-[13px] text-text-secondary mt-1.5">Pickup: {r.pickupInstructions}</p> : null}
             {r.promoPctOff > 0 && r.promoText ? (
               <p className="mt-2.5 inline-flex items-center gap-1.5 text-sm font-bold text-accent bg-accent-soft px-2.5 py-1 rounded-lg"><TagIcon size={14} /> {r.promoText}</p>
             ) : null}

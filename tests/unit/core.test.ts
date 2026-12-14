@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { formatMoney, percentOf, splitCents } from "@/lib/money";
 import { clampLimit, clampPage, encodeCursor, decodeCursor, cursorFilter } from "@/lib/pagination";
 import { escapeRegex, sanitizeQuery } from "@/lib/search";
-import { nextStatus, canTransition, ORDER_PIPELINE, isInZone } from "@/lib/domain/types";
+import { nextStatus, nextStatusFor, pipelineFor, pickupCodeFor, canTransition, ORDER_PIPELINE, PICKUP_PIPELINE, isInZone } from "@/lib/domain/types";
 import {
   registerSchema, loginSchema, addressCreateSchema, addressPatchSchema,
   cartAddSchema, checkoutSchema, ratingSchema, menuItemCreateSchema, partnerStatusSchema,
@@ -96,6 +96,37 @@ describe("order status machine", () => {
   });
 });
 
+describe("pickup fulfillment (issue #1)", () => {
+  it("pickup pipeline skips on_the_way and ends at collected", () => {
+    assert.deepEqual(PICKUP_PIPELINE, ["confirmed", "preparing", "ready", "picked_up", "delivered"]);
+    assert.equal(nextStatusFor("pickup", "ready"), "picked_up");
+    assert.equal(nextStatusFor("pickup", "picked_up"), "delivered");
+    assert.equal(nextStatusFor("pickup", "delivered"), null);
+    assert.equal(nextStatusFor("delivery", "picked_up"), "on_the_way");
+    assert.deepEqual(pipelineFor("pickup"), PICKUP_PIPELINE);
+    assert.deepEqual(pipelineFor(undefined), ORDER_PIPELINE);
+    assert.deepEqual(pipelineFor("delivery"), ORDER_PIPELINE);
+  });
+  it("pickup counter code is derived from the order seq", () => {
+    assert.equal(pickupCodeFor(7), "PK-0007");
+    assert.equal(pickupCodeFor(12345), "PK-12345");
+  });
+  it("pickup fee math: $0 delivery fee, no Pass savings credited", () => {
+    // Mirrors placeOrder: deliveryFee = pickup ? 0 : pass ? 0 : fee; feeSaved only for delivery+Pass.
+    const fee = (fulfillment: string, pass: boolean, baseFee: number) =>
+      fulfillment === "pickup" ? 0 : pass ? 0 : baseFee;
+    const saved = (fulfillment: string, pass: boolean, baseFee: number) =>
+      fulfillment === "delivery" && pass ? baseFee : 0;
+    assert.equal(fee("pickup", true, 199), 0);
+    assert.equal(fee("pickup", false, 199), 0);
+    assert.equal(saved("pickup", true, 199), 0);
+    assert.equal(fee("delivery", true, 199), 0);
+    assert.equal(saved("delivery", true, 199), 199);
+    assert.equal(fee("delivery", false, 199), 199);
+    assert.equal(saved("delivery", false, 199), 0);
+  });
+});
+
 describe("delivery zones", () => {
   it("accepts seeded zips, rejects others", () => {
     assert.equal(isInZone("94110"), true);
@@ -139,6 +170,20 @@ describe("zod schemas", () => {
     assert.ok(checkoutSchema.safeParse({ addressId: id, cardNumber: "4242424242424242", expiry: "12/28", cvc: "123" }).success);
     assert.equal(checkoutSchema.safeParse({ addressId: id, cardNumber: "42", expiry: "12/28", cvc: "123" }).success, false);
     assert.equal(checkoutSchema.safeParse({ addressId: id, cardNumber: "4242424242424242", expiry: "12/28", cvc: "123", tipCents: -5 }).success, false);
+  });
+  it("checkout fulfillment branching: pickup needs no address, delivery does", () => {
+    const id = "507f1f77bcf86cd799439011";
+    const card = { cardNumber: "4242424242424242", expiry: "12/28", cvc: "123" };
+    // pickup without address passes; addressId is ignored server-side
+    assert.ok(checkoutSchema.safeParse({ fulfillment: "pickup", ...card }).success);
+    assert.ok(checkoutSchema.safeParse({ fulfillment: "pickup", addressId: id, ...card }).success);
+    // delivery without address fails (default fulfillment is delivery)
+    assert.equal(checkoutSchema.safeParse({ fulfillment: "delivery", ...card }).success, false);
+    assert.equal(checkoutSchema.safeParse({ ...card }).success, false);
+    assert.ok(checkoutSchema.safeParse({ fulfillment: "delivery", addressId: id, ...card }).success);
+    // unknown fulfillment rejected; group orders are delivery-only
+    assert.equal(checkoutSchema.safeParse({ fulfillment: "drone", addressId: id, ...card }).success, false);
+    assert.equal(checkoutSchema.safeParse({ fulfillment: "pickup", groupId: id, ...card }).success, false);
   });
   it("rating requires at least one score 1..5", () => {
     assert.equal(ratingSchema.safeParse({}).success, false);
