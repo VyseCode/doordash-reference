@@ -91,7 +91,33 @@ export const ratingSchema = z
   .strict()
   .refine((v) => v.restaurantRating !== undefined || v.dasherRating !== undefined, { message: "Provide at least one rating" });
 
-export const favoriteSchema = z.object({ restaurantId: objectId }).strict();
+export const collectionNameSchema = z.string().trim().min(1).max(40);
+
+export const favoriteSchema = z
+  .object({
+    restaurantId: objectId.optional(),
+    menuItemId: objectId.optional(),
+    collection: collectionNameSchema.optional(),
+  })
+  .strict()
+  .refine((v) => Boolean(v.restaurantId) !== Boolean(v.menuItemId), {
+    message: "Provide exactly one of restaurantId or menuItemId",
+  });
+
+export const favoriteMoveSchema = z
+  .object({
+    restaurantId: objectId.optional(),
+    menuItemId: objectId.optional(),
+    collection: collectionNameSchema.optional(),
+    toCollection: collectionNameSchema,
+  })
+  .strict()
+  .refine((v) => Boolean(v.restaurantId) !== Boolean(v.menuItemId), {
+    message: "Provide exactly one of restaurantId or menuItemId",
+  });
+
+export const collectionCreateSchema = z.object({ name: collectionNameSchema }).strict();
+export const collectionRenameSchema = z.object({ from: collectionNameSchema, to: collectionNameSchema }).strict();
 
 export const groupCreateSchema = z.object({ restaurantId: objectId }).strict();
 export const groupJoinSchema = z.object({ code: z.string().trim().min(4).max(12) }).strict();
