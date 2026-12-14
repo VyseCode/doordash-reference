@@ -69,18 +69,28 @@ export async function favoriteSet(userId: string | null | undefined, restaurantI
   return new Set(favs.map((f) => String(f.restaurantId)));
 }
 
+export async function favoriteItemSet(userId: string | null | undefined, menuItemIds: string[]): Promise<Set<string>> {
+  if (!userId || menuItemIds.length === 0) return new Set();
+  const favs = await Favorite.find({ userId, menuItemId: { $in: menuItemIds } }).select("menuItemId").lean();
+  return new Set(favs.map((f) => String(f.menuItemId)));
+}
+
 export async function getRestaurantBySlug(slug: string, userId?: string | null) {
   await connectDB();
   const r = await Restaurant.findOne({ slug: slug.toLowerCase(), isActive: true }).lean();
   if (!r) throw notFound("Restaurant not found");
   const items = await MenuItem.find({ restaurantId: r._id }).sort({ category: 1, sortOrder: 1, _id: 1 }).limit(300).lean();
   const favs = await favoriteSet(userId, [String(r._id)]);
+  const itemFavs = await favoriteItemSet(userId, items.map((i) => String(i._id)));
   const categories: string[] = [];
   for (const it of items) if (!categories.includes(it.category)) categories.push(it.category);
   return {
     restaurant: { ...serialize(r as unknown as Record<string, unknown>), isOpen: isOpenNow(r as unknown as RestaurantDoc), isFavorite: favs.has(String(r._id)) },
     categories,
-    items: serializeList(items as unknown as Record<string, unknown>[]),
+    items: (items as unknown as Record<string, unknown>[]).map((it) => ({
+      ...serialize(it),
+      isFavorite: itemFavs.has(String(it._id)),
+    })),
   };
 }
 
@@ -94,6 +104,7 @@ export async function searchAll(rawQ: string, userId?: string | null) {
     MenuItem.find({ name: rx }).sort({ isPopular: -1, _id: 1 }).limit(30).lean(),
   ]);
   const favs = await favoriteSet(userId, restaurants.map((r) => String(r._id)));
+  const dishFavs = await favoriteItemSet(userId, dishes.map((d) => String(d._id)));
   const restIds = [...new Set(dishes.map((d) => String(d.restaurantId)))];
   const restDocs = restIds.length ? await Restaurant.find({ _id: { $in: restIds } }).select("name slug cuisine gradient").lean() : [];
   const restMap = new Map(restDocs.map((r) => [String(r._id), r]));
@@ -106,6 +117,7 @@ export async function searchAll(rawQ: string, userId?: string | null) {
     })),
     dishes: (dishes as unknown as Record<string, unknown>[]).map((d) => ({
       ...serialize(d),
+      isFavorite: dishFavs.has(String(d._id)),
       restaurant: restMap.get(String(d.restaurantId)) ?? null,
     })),
   };

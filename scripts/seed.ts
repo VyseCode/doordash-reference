@@ -11,6 +11,7 @@ import { Restaurant } from "@/models/Restaurant";
 import { MenuItem } from "@/models/MenuItem";
 import { Address } from "@/models/Address";
 import { Favorite } from "@/models/Favorite";
+import { FavoriteCollection } from "@/models/FavoriteCollection";
 import { Order } from "@/models/Order";
 import { Notification } from "@/models/Notification";
 import { GroupOrder } from "@/models/GroupOrder";
@@ -440,11 +441,53 @@ async function main() {
     }
   }
 
-  // --- Favorites for demo customer ---
+  // --- Favorites for demo customer (collections + favorite dishes, issue #11) ---
+  // Migration for DBs seeded before collections existed: drop the legacy
+  // {userId, restaurantId} unique index (replaced by partial per-collection
+  // indexes) and backfill collection/menuItemId on existing docs. Idempotent.
+  await Favorite.collection.dropIndex("userId_1_restaurantId_1").catch(() => undefined);
+  await Favorite.updateMany(
+    { collection: { $exists: false } },
+    { $set: { collection: "Favorites", menuItemId: null } },
+  );
+  await Favorite.createIndexes();
+  // Legacy flat favorites land in the default "Favorites" collection.
   for (const slug of ["ember-oak-burger-co", "nonna-rosa-trattoria", "sushi-hana"]) {
     await Favorite.updateOne(
-      { userId: customer!._id, restaurantId: restaurantIds.get(slug) },
-      { $setOnInsert: { userId: customer!._id, restaurantId: restaurantIds.get(slug) } },
+      { userId: customer!._id, restaurantId: restaurantIds.get(slug), collection: "Favorites" },
+      { $setOnInsert: { userId: customer!._id, restaurantId: restaurantIds.get(slug), menuItemId: null, collection: "Favorites" } },
+      { upsert: true },
+    );
+  }
+  // Named collections: "Weeknight go-tos" (restaurants) + "Date night" (dishes).
+  for (const name of ["Weeknight go-tos", "Date night"]) {
+    await FavoriteCollection.updateOne(
+      { userId: customer!._id, name },
+      { $setOnInsert: { userId: customer!._id, name } },
+      { upsert: true },
+    );
+  }
+  const favCollections: { slug: string; collection: string }[] = [
+    { slug: "casa-verde-mexican", collection: "Weeknight go-tos" },
+    { slug: "golden-dragon-kitchen", collection: "Weeknight go-tos" },
+  ];
+  for (const f of favCollections) {
+    await Favorite.updateOne(
+      { userId: customer!._id, restaurantId: restaurantIds.get(f.slug), collection: f.collection },
+      { $setOnInsert: { userId: customer!._id, restaurantId: restaurantIds.get(f.slug), menuItemId: null, collection: f.collection } },
+      { upsert: true },
+    );
+  }
+  const favDishes: { slug: string; item: string; collection: string }[] = [
+    { slug: "ember-oak-burger-co", item: "Classic Smash Burger", collection: "Date night" },
+    { slug: "nonna-rosa-trattoria", item: "Margherita Classica", collection: "Date night" },
+    { slug: "sushi-hana", item: "Spicy Tuna Roll", collection: "Favorites" },
+  ];
+  for (const f of favDishes) {
+    const key = `menu:${f.slug}:${f.item.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
+    await Favorite.updateOne(
+      { userId: customer!._id, menuItemId: itemIds.get(key), collection: f.collection },
+      { $setOnInsert: { userId: customer!._id, menuItemId: itemIds.get(key), restaurantId: null, collection: f.collection } },
       { upsert: true },
     );
   }
