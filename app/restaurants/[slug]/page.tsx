@@ -223,7 +223,14 @@ export default function RestaurantPage() {
                 <h2 className="text-[20px] font-bold tracking-tight mb-1">{cat}</h2>
                 <div>
                   {items.map((item) => (
-                    <MenuRow key={item._id} item={item} onOpen={() => setSelectedItem(item)} />
+                    <MenuRow
+                      key={item._id}
+                      item={item}
+                      onOpen={() => setSelectedItem(item)}
+                      onFavoriteChange={(itemId, fav) => {
+                        setData((prev) => (prev ? { ...prev, items: prev.items.map((it) => (it._id === itemId ? { ...it, isFavorite: fav } : it)) } : prev));
+                      }}
+                    />
                   ))}
                 </div>
               </section>
@@ -246,7 +253,26 @@ export default function RestaurantPage() {
   );
 }
 
-function MenuRow({ item, onOpen }: { item: MenuItemData; onOpen: () => void }) {
+function MenuRow({ item, onOpen, onFavoriteChange }: { item: MenuItemData; onOpen: () => void; onFavoriteChange?: (itemId: string, fav: boolean) => void }) {
+  const { user, toast } = useApp();
+  const [fav, setFav] = useState(Boolean(item.isFavorite));
+
+  async function toggleFav(e: React.MouseEvent) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!user) { toast("Log in to save favorite dishes", "info"); return; }
+    const next = !fav;
+    setFav(next);
+    try {
+      const res = await apiPost<{ isFavorite: boolean }>("/api/favorites", { menuItemId: item._id });
+      setFav(res.isFavorite);
+      onFavoriteChange?.(item._id, res.isFavorite);
+    } catch {
+      setFav(!next);
+      toast("Could not update favorite", "error");
+    }
+  }
+
   return (
     <div className="flex gap-4 py-4 border-b border-border-subtle group">
       <button onClick={onOpen} className="flex-1 min-w-0 text-left" aria-label={`Customize ${item.name}`}>
@@ -254,6 +280,7 @@ function MenuRow({ item, onOpen }: { item: MenuItemData; onOpen: () => void }) {
           <h3 className="font-bold text-[15px] leading-snug group-hover:underline">{item.name}</h3>
           {item.isPopular ? <Badge tone="accent">Popular</Badge> : null}
           {item.isSoldOut ? <Badge tone="danger">Sold out</Badge> : null}
+          {fav ? <Badge tone="accent"><HeartIcon size={10} filled /> Saved dish</Badge> : null}
         </div>
         <p className="text-[13px] text-text-secondary mt-1 line-clamp-2">{item.description}</p>
         <div className="flex items-center gap-2 mt-1.5 flex-wrap">
@@ -267,6 +294,15 @@ function MenuRow({ item, onOpen }: { item: MenuItemData; onOpen: () => void }) {
         <button onClick={onOpen} aria-label={`View ${item.name}`} className="block w-[120px] h-[96px] rounded-xl overflow-hidden relative" style={{ background: item.gradient }}>
           <span className="absolute inset-0 flex items-center justify-center text-white font-black text-sm px-2 text-center leading-tight drop-shadow">{item.name}</span>
           {item.isSoldOut ? <span className="absolute inset-0 bg-white/60" /> : null}
+        </button>
+        <button
+          type="button"
+          onClick={(e) => void toggleFav(e)}
+          aria-pressed={fav}
+          aria-label={fav ? `Remove ${item.name} from favorite dishes` : `Save ${item.name} as a favorite dish`}
+          className={`absolute top-2 right-2 w-8 h-8 rounded-full flex items-center justify-center shadow transition-all active:scale-90 ${fav ? "bg-accent text-white" : "bg-white/90 text-text-primary hover:bg-white"}`}
+        >
+          <HeartIcon size={15} filled={fav} />
         </button>
         {!item.isSoldOut ? (
           <button onClick={onOpen} aria-label={`Add ${item.name} to cart`} className="absolute -bottom-2 right-2 w-9 h-9 rounded-full bg-bg-raised shadow-card border border-border-subtle flex items-center justify-center hover:bg-bg-hover active:scale-90 transition-all">

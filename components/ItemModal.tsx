@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import { useApp } from "@/lib/app-context";
 import { apiPost, formatMoney, ApiClientError } from "@/lib/api-client";
 import { Modal, Button, Textarea, Badge } from "@/components/ui";
-import { PlusIcon, MinusIcon, FlameIcon, LeafIcon } from "@/components/icons";
+import { PlusIcon, MinusIcon, FlameIcon, LeafIcon, HeartIcon } from "@/components/icons";
 
 export interface ModifierOption { name: string; priceDeltaCents: number }
 export interface ModifierGroup { name: string; required: boolean; multi: boolean; options: ModifierOption[] }
@@ -23,6 +23,7 @@ export interface MenuItemData {
   allergens: string[];
   tags: string[];
   modifiers: ModifierGroup[];
+  isFavorite?: boolean;
 }
 
 export function ItemModal({ item, restaurantId, restaurantName, open, onClose }: {
@@ -39,6 +40,8 @@ export function ItemModal({ item, restaurantId, restaurantName, open, onClose }:
   const [selected, setSelected] = useState<Record<string, string[]>>({});
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [fav, setFav] = useState(false);
+  const [favBusy, setFavBusy] = useState(false);
 
   useEffect(() => {
     if (!open || !item) return;
@@ -49,9 +52,26 @@ export function ItemModal({ item, restaurantId, restaurantName, open, onClose }:
       setInstructions("");
       setSelected({});
       setError(null);
+      setFav(Boolean(item.isFavorite));
     }, 0);
     return () => { cancelled = true; clearTimeout(t); };
   }, [open, item]);
+
+  async function toggleFav() {
+    if (!item) return;
+    if (!user) { toast("Log in to save favorite dishes", "info"); return; }
+    setFavBusy(true);
+    const next = !fav;
+    setFav(next);
+    try {
+      const res = await apiPost<{ isFavorite: boolean }>("/api/favorites", { menuItemId: item._id });
+      setFav(res.isFavorite);
+      toast(res.isFavorite ? `Saved ${item.name} to Favorites` : `Removed ${item.name} from Favorites`, res.isFavorite ? "success" : "info");
+    } catch {
+      setFav(!next);
+      toast("Could not update favorite", "error");
+    } finally { setFavBusy(false); }
+  }
 
   const unitPrice = useMemo(() => {
     if (!item) return 0;
@@ -124,7 +144,19 @@ export function ItemModal({ item, restaurantId, restaurantName, open, onClose }:
         {item.isPopular ? <span className="absolute top-3 left-3"><Badge tone="accent">Popular</Badge></span> : null}
       </div>
       <div className="px-5 sm:px-6 py-5">
-        <h2 className="text-[22px] font-bold leading-tight">{item.name}</h2>
+        <div className="flex items-start justify-between gap-3">
+          <h2 className="text-[22px] font-bold leading-tight">{item.name}</h2>
+          <button
+            type="button"
+            onClick={() => void toggleFav()}
+            disabled={favBusy}
+            aria-pressed={fav}
+            aria-label={fav ? `Remove ${item.name} from favorite dishes` : `Save ${item.name} as a favorite dish`}
+            className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 shadow transition-all active:scale-90 disabled:opacity-50 ${fav ? "bg-accent text-white" : "bg-bg-panel text-text-primary hover:bg-bg-hover"}`}
+          >
+            <HeartIcon size={19} filled={fav} />
+          </button>
+        </div>
         <p className="text-text-secondary text-sm mt-1.5">{item.description}</p>
 
         {(item.calories > 0 || item.proteinGrams > 0 || item.allergens.length > 0) ? (

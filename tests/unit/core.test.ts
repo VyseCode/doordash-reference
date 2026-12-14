@@ -7,7 +7,9 @@ import { nextStatus, canTransition, ORDER_PIPELINE, isInZone } from "@/lib/domai
 import {
   registerSchema, loginSchema, addressCreateSchema, addressPatchSchema,
   cartAddSchema, checkoutSchema, ratingSchema, menuItemCreateSchema, partnerStatusSchema,
+  favoriteSchema, favoriteMoveSchema, collectionCreateSchema, collectionRenameSchema,
 } from "@/lib/domain/validation";
+import { normalizeCollection, groupByCollection } from "@/lib/domain/favorite-service";
 import { SimulatedPaymentAdapter } from "@/lib/adapters/payment";
 import { serialize } from "@/lib/domain/serialize";
 
@@ -153,6 +155,48 @@ describe("zod schemas", () => {
   it("partner status enum is locked", () => {
     assert.ok(partnerStatusSchema.safeParse({ status: "ready" }).success);
     assert.equal(partnerStatusSchema.safeParse({ status: "delivered" }).success, false);
+  });
+  it("favorite schema: exactly one target, optional collection", () => {
+    const id = "507f1f77bcf86cd799439011";
+    assert.ok(favoriteSchema.safeParse({ restaurantId: id }).success);
+    assert.ok(favoriteSchema.safeParse({ menuItemId: id }).success);
+    assert.ok(favoriteSchema.safeParse({ menuItemId: id, collection: "Date night" }).success);
+    assert.equal(favoriteSchema.safeParse({}).success, false);
+    assert.equal(favoriteSchema.safeParse({ restaurantId: id, menuItemId: id }).success, false);
+    assert.equal(favoriteSchema.safeParse({ restaurantId: id, userId: id }).success, false);
+    assert.equal(favoriteSchema.safeParse({ menuItemId: id, collection: "x".repeat(41) }).success, false);
+  });
+  it("favorite move + collection schemas", () => {
+    const id = "507f1f77bcf86cd799439011";
+    assert.ok(favoriteMoveSchema.safeParse({ restaurantId: id, toCollection: "Weeknight go-tos" }).success);
+    assert.equal(favoriteMoveSchema.safeParse({ restaurantId: id }).success, false);
+    assert.ok(collectionCreateSchema.safeParse({ name: "Date night" }).success);
+    assert.equal(collectionCreateSchema.safeParse({ name: "  " }).success, false);
+    assert.ok(collectionRenameSchema.safeParse({ from: "A", to: "B" }).success);
+    assert.equal(collectionRenameSchema.safeParse({ from: "A" }).success, false);
+  });
+});
+
+describe("favorites collections (issue #11)", () => {
+  it("normalizeCollection defaults blank names and collapses whitespace", () => {
+    assert.equal(normalizeCollection(undefined), "Favorites");
+    assert.equal(normalizeCollection(""), "Favorites");
+    assert.equal(normalizeCollection("   "), "Favorites");
+    assert.equal(normalizeCollection("  Date   night "), "Date night");
+    assert.equal(normalizeCollection("x".repeat(50)).length, 40);
+  });
+  it("groupByCollection groups by collection with Favorites first", () => {
+    const docs = [
+      { collection: "Weeknight go-tos", id: 1 },
+      { collection: "Favorites", id: 2 },
+      { collection: "Date night", id: 3 },
+      { collection: "Weeknight go-tos", id: 4 },
+      { id: 5 },
+    ];
+    const grouped = groupByCollection(docs);
+    assert.deepEqual(grouped.map((g) => g.collection), ["Favorites", "Date night", "Weeknight go-tos"]);
+    assert.deepEqual(grouped[0].items.map((i) => i.id), [2, 5]);
+    assert.deepEqual(grouped[2].items.map((i) => i.id), [1, 4]);
   });
 });
 
