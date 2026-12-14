@@ -427,6 +427,11 @@ async function main() {
       promoEndsAt: spec.promoEndsAt ?? null, hours: spec.hours, isActive: true,
     };
     await upsert(Restaurant as never, `restaurant:${spec.slug}`, doc);
+    // Backfill pickup fields on restaurants seeded before they existed (idempotent).
+    await Restaurant.updateOne(
+      { seedKey: `restaurant:${spec.slug}` },
+      { $set: { supportsPickup: doc.supportsPickup, pickupInstructions: doc.pickupInstructions } },
+    );
     const r = await findBySeedKey(Restaurant as never, `restaurant:${spec.slug}`);
     restaurantIds.set(spec.slug, r!._id);
     for (let j = 0; j < spec.menu.length; j++) {
