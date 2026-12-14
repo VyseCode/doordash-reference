@@ -10,6 +10,32 @@ export type OrderStatus =
 
 export const ORDER_PIPELINE: OrderStatus[] = ["confirmed", "preparing", "ready", "picked_up", "on_the_way", "delivered"];
 
+/** Pickup orders skip the dasher leg: ready → picked_up (customer-collected) → delivered (collected). */
+export const PICKUP_PIPELINE: OrderStatus[] = ["confirmed", "preparing", "ready", "picked_up", "delivered"];
+
+export type Fulfillment = "delivery" | "pickup";
+
+export const FULFILLMENT_LABELS: Record<Fulfillment, string> = {
+  delivery: "Delivery",
+  pickup: "Pickup",
+};
+
+export function pipelineFor(fulfillment: Fulfillment | string | undefined): OrderStatus[] {
+  return fulfillment === "pickup" ? PICKUP_PIPELINE : ORDER_PIPELINE;
+}
+
+export function nextStatusFor(fulfillment: Fulfillment | string | undefined, status: OrderStatus): OrderStatus | null {
+  const pipe = pipelineFor(fulfillment);
+  const i = pipe.indexOf(status);
+  if (i < 0 || i >= pipe.length - 1) return null;
+  return pipe[i + 1];
+}
+
+/** Simulated pickup counter code shown on the tracking page ("show this code at counter"). */
+export function pickupCodeFor(seq: number): string {
+  return `PK-${String(seq).padStart(4, "0")}`;
+}
+
 export const STATUS_LABELS: Record<OrderStatus, string> = {
   scheduled: "Scheduled",
   confirmed: "Confirmed",
@@ -31,9 +57,7 @@ export const STATUS_DURATIONS_SEC: Partial<Record<OrderStatus, number>> = {
 };
 
 export function nextStatus(status: OrderStatus): OrderStatus | null {
-  const i = ORDER_PIPELINE.indexOf(status);
-  if (i < 0 || i >= ORDER_PIPELINE.length - 1) return null;
-  return ORDER_PIPELINE[i + 1];
+  return nextStatusFor("delivery", status);
 }
 
 export function canTransition(from: OrderStatus, to: OrderStatus): boolean {

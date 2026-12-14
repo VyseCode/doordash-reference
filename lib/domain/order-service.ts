@@ -10,7 +10,7 @@ import { paymentAdapter } from "@/lib/adapters/payment";
 import { publish } from "@/lib/events";
 import { nextSeq } from "@/models/Counter";
 import { percentOf } from "@/lib/money";
-import { STATUS_DURATIONS_SEC, nextStatus, type OrderStatus } from "./types";
+import { STATUS_DURATIONS_SEC, nextStatusFor, pickupCodeFor, type Fulfillment, type OrderStatus } from "./types";
 import { getOwnedAddress, assertDeliverable } from "./address-service";
 import { serialize, serializeList } from "./serialize";
 
@@ -32,7 +32,7 @@ export async function advanceOrders(): Promise<void> {
   await connectDB();
   const now = Date.now();
   const active = await Order.find({ status: { $in: ["confirmed", "preparing", "ready", "picked_up", "on_the_way", "scheduled"] } })
-    .select("_id status statusChangedAt scheduledFor userId restaurantName dasherId")
+    .select("_id status statusChangedAt scheduledFor userId restaurantName dasherId fulfillment")
     .limit(100)
     .lean();
   for (const o of active) {
@@ -45,7 +45,7 @@ export async function advanceOrders(): Promise<void> {
     const dur = STATUS_DURATIONS_SEC[o.status as OrderStatus];
     if (!dur) continue;
     if (now - new Date(o.statusChangedAt).getTime() >= dur * 1000) {
-      const nxt = nextStatus(o.status as OrderStatus);
+      const nxt = nextStatusFor(o.fulfillment, o.status as OrderStatus);
       if (nxt) await transitionOrder(String(o._id), nxt, "system");
     }
   }
@@ -59,7 +59,7 @@ export async function transitionOrder(orderId: string, to: OrderStatus, actor: s
   order.status = to;
   order.statusChangedAt = new Date();
   order.statusHistory.push({ status: to, at: new Date() });
-  if (to === "picked_up" && !order.dasherId) {
+  if (to === "picked_up" && order.fulfillment !== "pickup" && !order.dasherId) {
     const d = await pickDasher();
     if (d) {
       order.dasherId = d.id as never;
@@ -76,13 +76,14 @@ export async function transitionOrder(orderId: string, to: OrderStatus, actor: s
   }
   await order.save();
   publish({ type: `order.${to}`, entity: "order", entityId: orderId, version: order.seq, occurredAt: new Date().toISOString(), payload: { from, actor } });
+  const isPickup = order.fulfillment === "pickup";
   const titles: Record<string, string> = {
     confirmed: "Order confirmed",
     preparing: "Preparing your food",
-    ready: "Ready for pickup",
-    picked_up: "Dasher picked up your order",
+    ready: isPickup ? "Ready — head to the counter" : "Ready for pickup",
+    picked_up: isPickup ? "Picked up at the counter" : "Dasher picked up your order",
     on_the_way: "On the way",
-    delivered: "Delivered",
+    delivered: isPickup ? "Collected — enjoy!" : "Delivered",
     cancelled: "Order cancelled",
   };
   await notify(String(order.userId), `order.${to}`, titles[to] ?? to, `${order.restaurantName} · Order #${order.seq}`, `/orders/${orderId}`).catch(() => undefined);
@@ -90,7 +91,8 @@ export async function transitionOrder(orderId: string, to: OrderStatus, actor: s
 }
 
 export interface CheckoutInput {
-  addressId: string;
+  fulfillment?: Fulfillment;
+  addressId?: string;
   tipCents: number;
   cardNumber: string;
   expiry: string;
@@ -120,8 +122,15 @@ export async function placeOrder(userId: string, input: CheckoutInput) {
     throw badRequest(`${restaurant.name} is currently closed`);
   }
 
-  const address = await getOwnedAddress(userId, input.addressId);
-  assertDeliverable(address.zip);
+  const fulfillment: Fulfillment = input.fulfillment ?? "delivery";
+  if (fulfillment === "pickup" && restaurant.supportsPickup === false) {
+    throw badRequest(`${restaurant.name} does not offer pickup`);
+  }
+  if (fulfillment === "pickup" && input.groupId) {
+    throw badRequest("Group orders are delivery-only");
+  }
+  const address = fulfillment === "delivery" ? await getOwnedAddress(userId, input.addressId ?? "") : null;
+  if (address) assertDeliverable(address.zip);
 
   let group: { _id: import("mongoose").Types.ObjectId; hostId: import("mongoose").Types.ObjectId; status: string; members: { name: string }[] } | null = null;
   if (input.groupId) {
@@ -141,8 +150,9 @@ export async function placeOrder(userId: string, input: CheckoutInput) {
   const passActive = Boolean(user?.passActive);
   const promoActive = restaurant.promoPctOff > 0 && (!restaurant.promoEndsAt || new Date(restaurant.promoEndsAt) > new Date());
   const promoDiscount = promoActive ? percentOf(subtotal, restaurant.promoPctOff) : 0;
-  const deliveryFee = passActive ? 0 : restaurant.deliveryFeeCents;
-  const feeSaved = passActive ? restaurant.deliveryFeeCents : 0;
+  // Pickup: $0 delivery fee, no zone check, and Pass savings are NOT credited (nothing was waived).
+  const deliveryFee = fulfillment === "pickup" ? 0 : passActive ? 0 : restaurant.deliveryFeeCents;
+  const feeSaved = fulfillment === "delivery" && passActive ? restaurant.deliveryFeeCents : 0;
   const serviceFee = percentOf(subtotal - promoDiscount, restaurant.serviceFeePct);
   const tax = percentOf(subtotal - promoDiscount, TAX_PCT);
   const total = subtotal - promoDiscount + deliveryFee + serviceFee + tax + input.tipCents;
@@ -183,21 +193,27 @@ export async function placeOrder(userId: string, input: CheckoutInput) {
     status,
     statusHistory: [{ status, at: new Date() }],
     statusChangedAt: new Date(),
-    addressSnapshot: {
-      label: address.label,
-      street: address.street,
-      apt: address.apt,
-      city: address.city,
-      state: address.state,
-      zip: address.zip,
-    },
+    fulfillment,
+    pickupCode: fulfillment === "pickup" ? pickupCodeFor(seq) : "",
+    pickupAddressLine: fulfillment === "pickup" ? restaurant.addressLine ?? "" : "",
+    pickupInstructions: fulfillment === "pickup" ? restaurant.pickupInstructions ?? "" : "",
+    addressSnapshot: address
+      ? {
+          label: address.label,
+          street: address.street,
+          apt: address.apt,
+          city: address.city,
+          state: address.state,
+          zip: address.zip,
+        }
+      : null,
     paymentLast4: payment.last4,
     paymentTxId: payment.transactionId,
     specialInstructions: input.specialInstructions,
     scheduledFor,
     groupId: group ? group._id : null,
     groupMembers: group ? group.members.map((m) => m.name) : [],
-    etaMinutes: restaurant.etaMaxMinutes,
+    etaMinutes: fulfillment === "pickup" ? restaurant.etaMinMinutes : restaurant.etaMaxMinutes,
   });
 
   if (passActive && feeSaved > 0) {
@@ -207,8 +223,8 @@ export async function placeOrder(userId: string, input: CheckoutInput) {
     await GroupOrder.updateOne({ _id: group._id }, { $set: { status: "checked_out" } });
   }
   await Cart.updateOne({ userId }, { $set: { lines: [], restaurantId: null, restaurantName: "", groupId: null } });
-  publish({ type: "order.created", entity: "order", entityId: String(order._id), version: seq, occurredAt: new Date().toISOString() });
-  await notify(userId, "order.created", scheduledFor ? "Order scheduled" : "Order confirmed", `${restaurant.name} · Order #${seq}`, `/orders/${order._id}`).catch(() => undefined);
+  publish({ type: "order.created", entity: "order", entityId: String(order._id), version: seq, occurredAt: new Date().toISOString(), payload: { fulfillment } });
+  await notify(userId, "order.created", scheduledFor ? "Order scheduled" : "Order confirmed", `${restaurant.name} · Order #${seq}${fulfillment === "pickup" ? ` · Pickup ${pickupCodeFor(seq)}` : ""}`, `/orders/${order._id}`).catch(() => undefined);
   return serialize(order.toObject() as unknown as Record<string, unknown>);
 }
 

@@ -28,6 +28,8 @@ const restaurantSchema = new Schema(
     etaMaxMinutes: { type: Number, default: 30, min: 1 },
     distanceMiles: { type: Number, default: 1.5, min: 0 },
     gradient: { type: String, default: "linear-gradient(135deg,#f59e0b,#ef4444)" },
+    supportsPickup: { type: Boolean, default: true },
+    pickupInstructions: { type: String, trim: true, maxlength: 200, default: "" },
     promoText: { type: String, trim: true, maxlength: 80, default: "" },
     promoPctOff: { type: Number, default: 0, min: 0, max: 90 },
     promoEndsAt: { type: Date, default: null },

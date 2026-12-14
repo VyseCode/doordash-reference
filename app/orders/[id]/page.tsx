@@ -21,6 +21,10 @@ interface Order {
   seq: number;
   restaurantName: string;
   restaurantId: string;
+  fulfillment?: "delivery" | "pickup";
+  pickupCode?: string;
+  pickupAddressLine?: string;
+  pickupInstructions?: string;
   dasherName: string;
   dasherVehicle: string;
   dasherRating: number;
@@ -35,7 +39,7 @@ interface Order {
   deliveryFeeSavedCents: number;
   status: string;
   statusHistory: { status: string; at: string }[];
-  addressSnapshot: { label: string; street: string; apt?: string; city: string; state: string; zip: string };
+  addressSnapshot: { label: string; street: string; apt?: string; city: string; state: string; zip: string } | null;
   paymentLast4: string;
   scheduledFor: string | null;
   groupMembers: string[];
@@ -54,8 +58,16 @@ const PIPELINE = [
   { id: "delivered", label: "Delivered", desc: "Enjoy your meal" },
 ];
 
-function statusIndex(status: string): number {
-  return PIPELINE.findIndex((s) => s.id === status);
+const PICKUP_PIPELINE = [
+  { id: "confirmed", label: "Confirmed", desc: "Restaurant accepted your order" },
+  { id: "preparing", label: "Preparing", desc: "Your food is being made" },
+  { id: "ready", label: "Ready at the counter", desc: "Head over and show your pickup code" },
+  { id: "picked_up", label: "Picked up", desc: "You collected your order at the counter" },
+  { id: "delivered", label: "Collected", desc: "Enjoy your meal" },
+];
+
+function statusIndex(status: string, pickup = false): number {
+  return (pickup ? PICKUP_PIPELINE : PIPELINE).findIndex((s) => s.id === status);
 }
 
 function RouteSchematic({ status, restaurantName }: { status: string; restaurantName: string }) {
@@ -197,7 +209,9 @@ export default function OrderTrackingPage() {
   if (error && !order) return <ErrorState message={error} />;
   if (!order) return null;
 
-  const idx = statusIndex(order.status);
+  const isPickup = order.fulfillment === "pickup";
+  const pipeline = isPickup ? PICKUP_PIPELINE : PIPELINE;
+  const idx = statusIndex(order.status, isPickup);
   const isCancelled = order.status === "cancelled";
   const isScheduled = order.status === "scheduled";
   const canCancel = ["confirmed", "preparing", "scheduled"].includes(order.status);
@@ -206,8 +220,8 @@ export default function OrderTrackingPage() {
     : isScheduled
       ? "Order scheduled"
       : order.status === "delivered"
-        ? "Delivered — enjoy!"
-        : PIPELINE[Math.max(idx, 0)]?.label ?? "Processing";
+        ? isPickup ? "Collected — enjoy!" : "Delivered — enjoy!"
+        : pipeline[Math.max(idx, 0)]?.label ?? "Processing";
 
   return (
     <div className="max-w-[900px] mx-auto px-4 sm:px-6 py-8">
@@ -215,18 +229,35 @@ export default function OrderTrackingPage() {
       <h1 className="text-[26px] font-black tracking-tight mt-1 flex items-center gap-2.5 flex-wrap">
         {headline}
         {isScheduled && order.scheduledFor ? <Badge tone="accent"><CalendarIcon size={11} /> {new Date(order.scheduledFor).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" })}</Badge> : null}
+        {isPickup ? <Badge tone="success">Pickup · $0 fee</Badge> : null}
         {order.deliveryFeeSavedCents > 0 ? <Badge tone="success">Saved {formatMoney(order.deliveryFeeSavedCents)} delivery fee</Badge> : null}
       </h1>
       <p className="text-sm text-text-secondary mt-1 flex items-center gap-1.5">
         <StoreIcon size={15} /> {order.restaurantName}
-        {!isCancelled && !isScheduled ? <><span aria-hidden="true">·</span><ClockIcon size={14} /> Arriving in ~{order.etaMinutes} min</> : null}
+        {!isCancelled && !isScheduled ? <><span aria-hidden="true">·</span><ClockIcon size={14} /> {isPickup ? `Ready in ~${order.etaMinutes} min` : `Arriving in ~${order.etaMinutes} min`}</> : null}
       </p>
 
       <div className="grid md:grid-cols-[1fr_320px] gap-6 mt-6 items-start">
         <div className="flex flex-col gap-5 min-w-0">
-          <RouteSchematic status={order.status} restaurantName={order.restaurantName} />
+          {isPickup ? (
+            <section className="border border-border-subtle rounded-2xl p-5" aria-label="Pickup details">
+              <h2 className="font-bold text-[16px] flex items-center gap-2"><StoreIcon size={19} className="text-accent" /> Pickup at {order.restaurantName}</h2>
+              {order.pickupAddressLine ? <p className="text-sm text-text-secondary mt-1.5 flex items-center gap-1.5"><MapPinIcon size={14} /> {order.pickupAddressLine}</p> : null}
+              {order.pickupInstructions ? <p className="text-[13px] text-text-secondary mt-1">{order.pickupInstructions}</p> : null}
+              <div className="mt-4 bg-bg-panel rounded-xl px-4 py-3.5 flex items-center justify-between gap-3 flex-wrap">
+                <div>
+                  <p className="text-[11px] font-bold uppercase tracking-wide text-text-muted">Show this code at the counter</p>
+                  <p className="text-[22px] font-black tracking-widest mt-0.5">{order.pickupCode || `PK-${String(order.seq).padStart(4, "0")}`}</p>
+                </div>
+                <Badge tone="success">No dasher — you collect it</Badge>
+              </div>
+              <p className="text-[12px] text-text-muted mt-3 flex items-center gap-1.5"><ShieldIcon size={13} /> Pickup is simulated — statuses advance on timers, just like delivery.</p>
+            </section>
+          ) : (
+            <RouteSchematic status={order.status} restaurantName={order.restaurantName} />
+          )}
 
-          {order.dasherName && !isCancelled ? (
+          {!isPickup && order.dasherName && !isCancelled ? (
             <section className="border border-border-subtle rounded-2xl p-4 flex items-center gap-3.5" aria-label="Your dasher">
               <span className="w-12 h-12 rounded-full bg-text-primary text-white flex items-center justify-center font-black text-lg shrink-0" aria-hidden="true">
                 {order.dasherName.split(/\s+/).map((w) => w[0]).slice(0, 2).join("")}
@@ -249,13 +280,13 @@ export default function OrderTrackingPage() {
               <p className="text-sm text-text-secondary flex items-center gap-2"><CalendarIcon size={16} className="text-accent" /> Scheduled for {order.scheduledFor ? new Date(order.scheduledFor).toLocaleString() : ""}. The restaurant will confirm when your slot arrives — this page updates automatically.</p>
             ) : (
               <ol className="relative">
-                {PIPELINE.map((step, i) => {
+                {pipeline.map((step, i) => {
                   const done = i < idx;
                   const current = i === idx;
                   const at = order.statusHistory.find((h) => h.status === step.id)?.at;
                   return (
                     <li key={step.id} className="flex gap-3.5 pb-5 last:pb-0 relative">
-                      {i < PIPELINE.length - 1 ? <span aria-hidden="true" className={`absolute left-[13px] top-7 bottom-0 w-0.5 ${done || current ? "bg-success" : "bg-border-subtle"}`} /> : null}
+                      {i < pipeline.length - 1 ? <span aria-hidden="true" className={`absolute left-[13px] top-7 bottom-0 w-0.5 ${done || current ? "bg-success" : "bg-border-subtle"}`} /> : null}
                       <span className={`relative z-10 w-7 h-7 rounded-full flex items-center justify-center shrink-0 border-2 ${done ? "bg-success border-success text-white" : current ? "bg-accent border-accent text-white" : "bg-bg-raised border-border-subtle text-text-muted"}`}>
                         {done ? <CheckIcon size={14} /> : current ? <span className="w-2.5 h-2.5 rounded-full bg-white anim-pulse-dot" /> : <span className="text-[11px] font-bold">{i + 1}</span>}
                       </span>
@@ -268,7 +299,7 @@ export default function OrderTrackingPage() {
                 })}
               </ol>
             )}
-            <p className="flex items-center gap-1.5 text-[12px] text-text-muted mt-4"><ShieldIcon size={13} /> Delivery is simulated — statuses advance on timers.</p>
+            <p className="flex items-center gap-1.5 text-[12px] text-text-muted mt-4"><ShieldIcon size={13} /> {isPickup ? "Pickup is simulated — statuses advance on timers." : "Delivery is simulated — statuses advance on timers."}</p>
           </section>
 
           {order.status === "delivered" ? (
@@ -279,7 +310,7 @@ export default function OrderTrackingPage() {
                   <p className="text-sm font-semibold mb-1.5">{order.restaurantName}</p>
                   <StarRatingInput label="Restaurant rating" value={restRating} onChange={setRestRating} />
                 </div>
-                {order.dasherName ? (
+                {!isPickup && order.dasherName ? (
                   <div>
                     <p className="text-sm font-semibold mb-1.5">Your dasher · {order.dasherName}</p>
                     <StarRatingInput label="Dasher rating" value={dasherRating} onChange={setDasherRating} />
@@ -308,14 +339,18 @@ export default function OrderTrackingPage() {
           <dl className="mt-3 space-y-1.5 text-sm border-t border-border-subtle pt-3">
             <div className="flex justify-between"><dt className="text-text-secondary">Subtotal</dt><dd>{formatMoney(order.subtotalCents)}</dd></div>
             {order.promoDiscountCents > 0 ? <div className="flex justify-between text-accent font-semibold"><dt>Promo discount</dt><dd>−{formatMoney(order.promoDiscountCents)}</dd></div> : null}
-            <div className="flex justify-between"><dt className="text-text-secondary">Delivery fee</dt><dd>{order.deliveryFeeCents === 0 ? "$0.00" : formatMoney(order.deliveryFeeCents)}</dd></div>
+            <div className="flex justify-between"><dt className="text-text-secondary">{isPickup ? "Pickup fee" : "Delivery fee"}</dt><dd>{order.deliveryFeeCents === 0 ? "$0.00" : formatMoney(order.deliveryFeeCents)}</dd></div>
             <div className="flex justify-between"><dt className="text-text-secondary">Service fee</dt><dd>{formatMoney(order.serviceFeeCents)}</dd></div>
             <div className="flex justify-between"><dt className="text-text-secondary">Tax</dt><dd>{formatMoney(order.taxCents)}</dd></div>
-            <div className="flex justify-between"><dt className="text-text-secondary">Tip</dt><dd>{formatMoney(order.tipCents)}</dd></div>
+            {!isPickup ? <div className="flex justify-between"><dt className="text-text-secondary">Tip</dt><dd>{formatMoney(order.tipCents)}</dd></div> : null}
             <div className="flex justify-between font-bold text-[15px] border-t border-border-subtle pt-2"><dt>Total</dt><dd>{formatMoney(order.totalCents)}</dd></div>
           </dl>
           <p className="text-[12px] text-text-muted mt-3">Paid with simulated card ····{order.paymentLast4}</p>
-          <p className="text-[13px] text-text-secondary mt-2 flex items-start gap-1.5"><MapPinIcon size={14} className="mt-0.5 shrink-0" /> {order.addressSnapshot.street}{order.addressSnapshot.apt ? `, ${order.addressSnapshot.apt}` : ""}, {order.addressSnapshot.city}, {order.addressSnapshot.state} {order.addressSnapshot.zip}</p>
+          {isPickup ? (
+            <p className="text-[13px] text-text-secondary mt-2 flex items-start gap-1.5"><MapPinIcon size={14} className="mt-0.5 shrink-0" /> Pickup · {order.pickupAddressLine || order.restaurantName}{order.pickupCode ? ` · Code ${order.pickupCode}` : ""}</p>
+          ) : order.addressSnapshot ? (
+            <p className="text-[13px] text-text-secondary mt-2 flex items-start gap-1.5"><MapPinIcon size={14} className="mt-0.5 shrink-0" /> {order.addressSnapshot.street}{order.addressSnapshot.apt ? `, ${order.addressSnapshot.apt}` : ""}, {order.addressSnapshot.city}, {order.addressSnapshot.state} {order.addressSnapshot.zip}</p>
+          ) : null}
           {order.groupMembers.length > 0 ? <p className="text-[13px] text-text-secondary mt-2">Group: {order.groupMembers.join(", ")}</p> : null}
 
           <div className="flex flex-col gap-2 mt-4">

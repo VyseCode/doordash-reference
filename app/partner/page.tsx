@@ -12,10 +12,12 @@ interface PartnerOrder {
   _id: string;
   seq: number;
   status: string;
+  fulfillment?: "delivery" | "pickup";
+  pickupCode?: string;
   totalCents: number;
   createdAt: string;
   lines: { name: string; quantity: number }[];
-  addressSnapshot: { street: string; city: string };
+  addressSnapshot: { street: string; city: string } | null;
 }
 interface PartnerData {
   restaurant: { _id: string; name: string; slug: string; rating: number; ratingCount: number };
@@ -25,6 +27,8 @@ interface StatsData {
   ordersToday: number;
   activeOrders: number;
   revenueCents: number;
+  pickupOrdersToday?: number;
+  deliveryOrdersToday?: number;
 }
 
 const STATUS_TONES: Record<string, "success" | "accent" | "warning" | "danger" | "neutral"> = {
@@ -117,6 +121,11 @@ export default function PartnerPage() {
           <p className="text-[24px] font-black mt-1">{stats ? formatMoney(stats.revenueCents) : "—"}</p>
         </div>
       </div>
+      {stats && (stats.pickupOrdersToday ?? 0) + (stats.deliveryOrdersToday ?? 0) > 0 ? (
+        <p className="text-[13px] text-text-secondary mt-3">
+          Today: <span className="font-bold text-text-primary">{stats.pickupOrdersToday ?? 0} pickup</span> · <span className="font-bold text-text-primary">{stats.deliveryOrdersToday ?? 0} delivery</span>
+        </p>
+      ) : null}
 
       <h2 className="font-bold text-[18px] mt-8 mb-3">Incoming orders</h2>
       {data.orders.length === 0 ? (
@@ -129,10 +138,15 @@ export default function PartnerPage() {
                 <div className="min-w-0">
                   <p className="font-bold">Order #{o.seq} <span className="text-text-muted font-medium text-[13px]">· {new Date(o.createdAt).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</span></p>
                   <p className="text-[13px] text-text-secondary mt-0.5 truncate max-w-md">{o.lines.map((l) => `${l.quantity} × ${l.name}`).join(", ")}</p>
-                  <p className="text-[12px] text-text-muted mt-0.5">Deliver to {o.addressSnapshot.street}, {o.addressSnapshot.city}</p>
+                  {o.fulfillment === "pickup" ? (
+                    <p className="text-[12px] text-text-muted mt-0.5">Pickup at counter{o.pickupCode ? ` · code ${o.pickupCode}` : ""} — customer collects, no dasher</p>
+                  ) : o.addressSnapshot ? (
+                    <p className="text-[12px] text-text-muted mt-0.5">Deliver to {o.addressSnapshot.street}, {o.addressSnapshot.city}</p>
+                  ) : null}
                 </div>
                 <div className="flex flex-col items-end gap-1.5 shrink-0">
                   <Badge tone={STATUS_TONES[o.status] ?? "neutral"}>{o.status.replace(/_/g, " ")}</Badge>
+                  <Badge tone={o.fulfillment === "pickup" ? "success" : "neutral"}>{o.fulfillment === "pickup" ? "Pickup" : "Delivery"}</Badge>
                   <span className="font-bold">{formatMoney(o.totalCents)}</span>
                 </div>
               </div>
@@ -146,7 +160,7 @@ export default function PartnerPage() {
                 {o.status === "preparing" ? (
                   <Button size="sm" loading={busyId === o._id} onClick={() => void setStatus(o._id, "ready")}><CheckIcon size={15} /> Mark ready for pickup</Button>
                 ) : null}
-                {["picked_up", "on_the_way", "delivered"].includes(o.status) ? <span className="text-[13px] text-text-muted inline-flex items-center gap-1.5"><CheckIcon size={14} className="text-success" /> With the dasher — nothing to do</span> : null}
+                {["picked_up", "on_the_way", "delivered"].includes(o.status) ? <span className="text-[13px] text-text-muted inline-flex items-center gap-1.5"><CheckIcon size={14} className="text-success" /> {o.fulfillment === "pickup" ? "Collected at the counter — nothing to do" : "With the dasher — nothing to do"}</span> : null}
                 {o.status === "scheduled" ? <span className="text-[13px] text-text-muted">Scheduled order — fires at the customer&apos;s slot.</span> : null}
               </div>
             </li>

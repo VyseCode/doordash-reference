@@ -18,6 +18,17 @@ interface Address {
   isDefault: boolean;
 }
 
+interface CartRestaurant {
+  _id: string;
+  name: string;
+  addressLine: string;
+  supportsPickup: boolean;
+  pickupInstructions: string;
+  etaMinMinutes: number;
+  etaMaxMinutes: number;
+  deliveryFeeCents: number;
+}
+
 const TEST_CARDS = [
   { label: "Visa · approved", number: "4242 4242 4242 4242" },
   { label: "Mastercard · approved", number: "5555 5555 5555 4444" },
@@ -42,6 +53,8 @@ export default function CheckoutPage() {
   const router = useRouter();
   const [addresses, setAddresses] = useState<Address[]>([]);
   const [addressId, setAddressId] = useState("");
+  const [fulfillment, setFulfillment] = useState<"delivery" | "pickup">("delivery");
+  const [restaurantInfo, setRestaurantInfo] = useState<CartRestaurant | null>(null);
   const [tipPct, setTipPct] = useState<number | "custom">(15);
   const [customTip, setCustomTip] = useState("");
   const [cardNumber, setCardNumber] = useState(TEST_CARDS[0].number);
@@ -69,19 +82,36 @@ export default function CheckoutPage() {
     return () => { cancelled = true; clearTimeout(t); };
   }, [user, sessionLoading, router]);
 
+  // Load the cart restaurant so pickup can show its address/ETA and hide itself when unsupported.
+  const cartRestaurantId = cart?.restaurantId ?? null;
+  useEffect(() => {
+    if (!cartRestaurantId) return;
+    let cancelled = false;
+    const t = setTimeout(async () => {
+      try {
+        const res = await apiGet<{ restaurant: CartRestaurant }>(`/api/restaurants/${cartRestaurantId}`);
+        if (!cancelled) setRestaurantInfo(res.restaurant);
+      } catch { /* pickup toggle falls back to delivery-only */ }
+    }, 0);
+    return () => { cancelled = true; clearTimeout(t); };
+  }, [cartRestaurantId]);
+
+  const pickupSupported = restaurantInfo?.supportsPickup !== false && !cart?.groupId;
+
   const subtotal = cart?.subtotalCents ?? 0;
   const tipCents = tipPct === "custom" ? Math.max(0, Math.round(Number(customTip || 0) * 100)) : Math.round((subtotal * tipPct) / 100);
   const passActive = Boolean(user?.passActive);
 
   async function placeOrder() {
     setError(null);
-    if (!addressId) { setError("Choose a delivery address first."); return; }
+    if (fulfillment === "delivery" && !addressId) { setError("Choose a delivery address first."); return; }
     if (!cart || cart.lines.length === 0) { setError("Your cart is empty."); return; }
     setPlacing(true);
     try {
       const order = await apiPost<{ _id: string }>("/api/orders", {
-        addressId,
-        tipCents,
+        fulfillment,
+        ...(fulfillment === "delivery" ? { addressId } : {}),
+        tipCents: fulfillment === "pickup" ? 0 : tipCents,
         cardNumber,
         expiry,
         cvc,
@@ -117,6 +147,29 @@ export default function CheckoutPage() {
 
       <div className="grid lg:grid-cols-[1fr_380px] gap-8 mt-6 items-start">
         <div className="flex flex-col gap-6 min-w-0">
+          <section className="border border-border-subtle rounded-2xl p-5" aria-label="Fulfillment">
+            <h2 className="font-bold text-[16px] flex items-center gap-2"><MapPinIcon size={19} className="text-accent" /> How do you want it?</h2>
+            <div className="mt-3 grid grid-cols-2 gap-2" role="radiogroup" aria-label="Fulfillment method">
+              <button type="button" role="radio" aria-checked={fulfillment === "delivery"} onClick={() => setFulfillment("delivery")} className={`h-11 rounded-xl text-sm font-bold border transition-colors ${fulfillment === "delivery" ? "bg-text-primary text-white border-text-primary" : "border-border-subtle hover:bg-bg-hover"}`}>
+                Delivery
+              </button>
+              <button type="button" role="radio" aria-checked={fulfillment === "pickup"} disabled={!pickupSupported} onClick={() => setFulfillment("pickup")} className={`h-11 rounded-xl text-sm font-bold border transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${fulfillment === "pickup" ? "bg-text-primary text-white border-text-primary" : "border-border-subtle hover:bg-bg-hover"}`}>
+                Pickup · $0 fee
+              </button>
+            </div>
+            {cart?.groupId ? <p className="text-[12px] text-text-muted mt-2">Group orders are delivery-only — the host delivers to one address.</p> : null}
+            {restaurantInfo && !restaurantInfo.supportsPickup ? <p className="text-[12px] text-text-muted mt-2">{restaurantInfo.name} doesn&apos;t offer pickup.</p> : null}
+          </section>
+
+          {fulfillment === "pickup" ? (
+            <section className="border border-border-subtle rounded-2xl p-5" aria-label="Pickup details">
+              <h2 className="font-bold text-[16px] flex items-center gap-2"><MapPinIcon size={19} className="text-accent" /> Pickup at {restaurantInfo?.name ?? cart.restaurantName}</h2>
+              <p className="text-sm text-text-secondary mt-2">{restaurantInfo?.addressLine || "Restaurant address shown on your order."}</p>
+              <p className="text-sm font-semibold mt-1.5 flex items-center gap-1.5"><ClockIcon size={15} className="text-accent" /> Ready in ~{restaurantInfo?.etaMinMinutes ?? 15} min</p>
+              {restaurantInfo?.pickupInstructions ? <p className="text-[13px] text-text-secondary mt-1.5">{restaurantInfo.pickupInstructions}</p> : null}
+              <p className="text-[12px] text-text-muted mt-2">No delivery fee and no address needed — you&apos;ll get a pickup code to show at the counter.</p>
+            </section>
+          ) : (
           <section className="border border-border-subtle rounded-2xl p-5" aria-label="Delivery address">
             <h2 className="font-bold text-[16px] flex items-center gap-2"><MapPinIcon size={19} className="text-accent" /> Delivery address</h2>
             {addresses.length === 0 ? (
@@ -139,6 +192,7 @@ export default function CheckoutPage() {
               </div>
             )}
           </section>
+          )}
 
           <section className="border border-border-subtle rounded-2xl p-5" aria-label="Delivery time">
             <h2 className="font-bold text-[16px] flex items-center gap-2"><CalendarIcon size={19} className="text-accent" /> Delivery time</h2>
@@ -176,6 +230,7 @@ export default function CheckoutPage() {
             <p className="flex items-center gap-1.5 text-[12px] text-text-muted mt-3"><ShieldIcon size={13} /> Simulated processor — use 4242… to approve, 4000…0002 to see a decline.</p>
           </section>
 
+          {fulfillment === "delivery" ? (
           <section className="border border-border-subtle rounded-2xl p-5" aria-label="Tip">
             <h2 className="font-bold text-[16px]">Tip your dasher</h2>
             <div className="flex flex-wrap gap-2 mt-3" role="radiogroup" aria-label="Tip amount">
@@ -201,6 +256,17 @@ export default function CheckoutPage() {
               </Field>
             </div>
           </section>
+          ) : (
+            <section className="border border-border-subtle rounded-2xl p-5" aria-label="Pickup notes">
+              <h2 className="font-bold text-[16px]">Pickup notes (optional)</h2>
+              <p className="text-[13px] text-text-secondary mt-1">No dasher to tip on pickup — these notes go to the restaurant.</p>
+              <div className="mt-3">
+                <Field label="Notes for the restaurant" htmlFor="pickup-instructions">
+                  <Textarea id="pickup-instructions" value={instructions} onChange={(e) => setInstructions(e.target.value)} rows={2} placeholder="Extra napkins, name on the bag…" maxLength={300} />
+                </Field>
+              </div>
+            </section>
+          )}
         </div>
 
         <aside className="border border-border-subtle rounded-2xl p-5 lg:sticky lg:top-24 bg-bg-raised" aria-label="Order summary">
@@ -219,10 +285,12 @@ export default function CheckoutPage() {
           </ul>
           <dl className="mt-3 space-y-1.5 text-sm border-t border-border-subtle pt-3">
             <div className="flex justify-between"><dt className="text-text-secondary">Subtotal</dt><dd className="font-semibold">{formatMoney(subtotal)}</dd></div>
-            <div className="flex justify-between"><dt className="text-text-secondary">Delivery fee</dt><dd className="font-semibold">{passActive ? <span className="text-success">$0.00 with Pass</span> : "Calculated on order"}</dd></div>
-            <div className="flex justify-between"><dt className="text-text-secondary">Tip</dt><dd className="font-semibold">{formatMoney(tipCents)}</dd></div>
+            <div className="flex justify-between"><dt className="text-text-secondary">{fulfillment === "pickup" ? "Pickup fee" : "Delivery fee"}</dt><dd className="font-semibold">{fulfillment === "pickup" ? <span className="text-success">$0.00 pickup</span> : passActive ? <span className="text-success">$0.00 with Pass</span> : "Calculated on order"}</dd></div>
+            {fulfillment === "delivery" ? <div className="flex justify-between"><dt className="text-text-secondary">Tip</dt><dd className="font-semibold">{formatMoney(tipCents)}</dd></div> : null}
           </dl>
-          {passActive ? (
+          {fulfillment === "pickup" ? (
+            <p className="mt-3 flex items-center gap-1.5 text-[13px] font-semibold text-success bg-success-soft rounded-lg px-3 py-2"><SparkleIcon size={14} /> Pickup is always free — no delivery fee, no tip needed</p>
+          ) : passActive ? (
             <p className="mt-3 flex items-center gap-1.5 text-[13px] font-semibold text-success bg-success-soft rounded-lg px-3 py-2"><SparkleIcon size={14} /> Dashbite Pass: delivery fee waived</p>
           ) : (
             <Link href="/account/pass" className="mt-3 flex items-center gap-1.5 text-[13px] font-semibold text-accent bg-accent-soft rounded-lg px-3 py-2 hover:underline"><SparkleIcon size={14} /> Pass members pay $0 delivery fees</Link>

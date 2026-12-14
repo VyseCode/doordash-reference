@@ -12,6 +12,7 @@ interface OrderSummary {
   seq: number;
   restaurantName: string;
   status: string;
+  fulfillment?: "delivery" | "pickup";
   totalCents: number;
   createdAt: string;
   scheduledFor: string | null;
@@ -99,6 +100,7 @@ export default function OrdersPage() {
                   <Badge tone={STATUS_TONES[o.status] ?? "neutral"}>
                     {o.status === "scheduled" && o.scheduledFor ? <><CalendarIcon size={11} /> Scheduled {new Date(o.scheduledFor).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" })}</> : o.status.replace(/_/g, " ")}
                   </Badge>
+                  {o.fulfillment === "pickup" ? <Badge tone="success">Pickup</Badge> : null}
                   <span className="font-bold">{formatMoney(o.totalCents)}</span>
                 </div>
               </div>

@@ -69,6 +69,8 @@ interface RestaurantSpec {
   etaMinMinutes: number;
   etaMaxMinutes: number;
   distanceMiles: number;
+  supportsPickup?: boolean;
+  pickupInstructions?: string;
   promoText?: string;
   promoPctOff?: number;
   promoEndsAt?: Date | null;
@@ -88,6 +90,7 @@ const RESTAURANTS: RestaurantSpec[] = [
     categories: ["burgers", "american"], description: "Smash burgers, hand-cut fries, and thick shakes.",
     rating: 4.8, ratingCount: 2314, deliveryFeeCents: 199, serviceFeePct: 10, minOrderCents: 1000,
     etaMinMinutes: 15, etaMaxMinutes: 25, distanceMiles: 0.8,
+    pickupInstructions: "Order at the counter on the left — show your pickup code.",
     promoText: "20% off orders $15+", promoPctOff: 20, promoEndsAt: new Date(Date.now() + 3 * 24 * 3600 * 1000),
     hours: ALWAYS_OPEN,
     menu: [
@@ -165,6 +168,7 @@ const RESTAURANTS: RestaurantSpec[] = [
     categories: ["sushi", "japanese"], description: "Chef-selected nigiri, maki rolls, and seasonal specials.",
     rating: 4.9, ratingCount: 2871, deliveryFeeCents: 349, serviceFeePct: 12, minOrderCents: 2000,
     etaMinMinutes: 20, etaMaxMinutes: 35, distanceMiles: 2.4,
+    supportsPickup: false, pickupInstructions: "",
     hours: WEEKDAY,
     menu: [
       { category: "Nigiri", name: "Salmon Nigiri (2 pc)", description: "Fresh king salmon over seasoned sushi rice.", priceCents: 695, calories: 140, proteinGrams: 12, allergens: ["fish"], isPopular: true },
@@ -418,10 +422,16 @@ async function main() {
       rating: spec.rating, ratingCount: spec.ratingCount, deliveryFeeCents: spec.deliveryFeeCents,
       serviceFeePct: spec.serviceFeePct, minOrderCents: spec.minOrderCents,
       etaMinMinutes: spec.etaMinMinutes, etaMaxMinutes: spec.etaMaxMinutes, distanceMiles: spec.distanceMiles,
+      supportsPickup: spec.supportsPickup ?? true, pickupInstructions: spec.pickupInstructions ?? "",
       gradient: GRADIENTS[i % GRADIENTS.length], promoText: spec.promoText ?? "", promoPctOff: spec.promoPctOff ?? 0,
       promoEndsAt: spec.promoEndsAt ?? null, hours: spec.hours, isActive: true,
     };
     await upsert(Restaurant as never, `restaurant:${spec.slug}`, doc);
+    // Backfill pickup fields on restaurants seeded before they existed (idempotent).
+    await Restaurant.updateOne(
+      { seedKey: `restaurant:${spec.slug}` },
+      { $set: { supportsPickup: doc.supportsPickup, pickupInstructions: doc.pickupInstructions } },
+    );
     const r = await findBySeedKey(Restaurant as never, `restaurant:${spec.slug}`);
     restaurantIds.set(spec.slug, r!._id);
     for (let j = 0; j < spec.menu.length; j++) {
@@ -453,7 +463,7 @@ async function main() {
   const now = Date.now();
   const day = 24 * 3600 * 1000;
   async function seedOrder(seedKey: string, slug: string, itemNames: string[], opts: {
-    daysAgo: number; status: string; tipCents?: number; rating?: number; dasherRatingGiven?: number; scheduledFor?: Date | null;
+    daysAgo: number; status: string; tipCents?: number; rating?: number; dasherRatingGiven?: number; scheduledFor?: Date | null; fulfillment?: "delivery" | "pickup";
   }) {
     const existing = await findBySeedKey(Order as never, seedKey);
     if (existing) return existing;
@@ -463,12 +473,13 @@ async function main() {
       const spec = rest.menu.find((m) => m.name === n)!;
       return { menuItemId: itemIds.get(key), name: spec.name, unitPriceCents: spec.priceCents, quantity: 1, options: [], specialInstructions: "", addedBy: "" };
     });
+    const fulfillment = opts.fulfillment ?? "delivery";
     const subtotal = lines.reduce((a, l) => a + l.unitPriceCents * l.quantity, 0);
     const promoDiscount = rest.promoPctOff ? Math.round((subtotal * rest.promoPctOff) / 100) : 0;
-    const deliveryFee = 0; // demo customer has Dashbite Pass
+    const deliveryFee = 0; // demo customer has Dashbite Pass (pickup is $0 regardless)
     const serviceFee = Math.round(((subtotal - promoDiscount) * rest.serviceFeePct) / 100);
     const tax = Math.round(((subtotal - promoDiscount) * 8) / 100);
-    const tip = opts.tipCents ?? 400;
+    const tip = fulfillment === "pickup" ? 0 : opts.tipCents ?? 400;
     const total = subtotal - promoDiscount + deliveryFee + serviceFee + tax + tip;
     const created = new Date(now - opts.daysAgo * day);
     const seq = await nextSeq("order");
@@ -477,7 +488,7 @@ async function main() {
       { status: "preparing", at: new Date(created.getTime() + 5 * 60 * 1000) },
       { status: "ready", at: new Date(created.getTime() + 15 * 60 * 1000) },
       { status: "picked_up", at: new Date(created.getTime() + 18 * 60 * 1000) },
-      { status: "on_the_way", at: new Date(created.getTime() + 22 * 60 * 1000) },
+      ...(fulfillment === "pickup" ? [] : [{ status: "on_the_way", at: new Date(created.getTime() + 22 * 60 * 1000) }]),
     ];
     if (opts.status === "delivered") history.push({ status: "delivered", at: new Date(created.getTime() + 35 * 60 * 1000) });
     await Order.updateOne(
@@ -485,17 +496,24 @@ async function main() {
       {
         $setOnInsert: {
           seedKey, seq, userId: customer!._id, restaurantId: restaurantIds.get(slug), restaurantName: rest.name,
-          dasherId: dasher!._id, dasherName: "Demo Dasher", dasherVehicle: "Bike", dasherRating: 4.9,
+          dasherId: fulfillment === "pickup" ? null : dasher!._id,
+          dasherName: fulfillment === "pickup" ? "" : "Demo Dasher",
+          dasherVehicle: fulfillment === "pickup" ? "" : "Bike",
+          dasherRating: fulfillment === "pickup" ? 0 : 4.9,
           lines, subtotalCents: subtotal, deliveryFeeCents: deliveryFee, serviceFeeCents: serviceFee,
           promoDiscountCents: promoDiscount, tipCents: tip, taxCents: tax, totalCents: total,
-          deliveryFeeSavedCents: rest.deliveryFeeCents,
+          deliveryFeeSavedCents: fulfillment === "pickup" ? 0 : rest.deliveryFeeCents,
+          fulfillment,
+          pickupCode: fulfillment === "pickup" ? `PK-${String(seq).padStart(4, "0")}` : "",
+          pickupAddressLine: fulfillment === "pickup" ? `${100 + RESTAURANTS.findIndex((r) => r.slug === slug) * 17} Valencia St` : "",
+          pickupInstructions: fulfillment === "pickup" ? rest.pickupInstructions ?? "" : "",
           status: opts.status, statusHistory: history, statusChangedAt: history[history.length - 1].at,
-          addressSnapshot: { label: "Home", street: "123 Valencia St", apt: "Apt 4B", city: "San Francisco", state: "CA", zip: "94110" },
+          addressSnapshot: fulfillment === "pickup" ? null : { label: "Home", street: "123 Valencia St", apt: "Apt 4B", city: "San Francisco", state: "CA", zip: "94110" },
           paymentLast4: "4242", paymentTxId: `sim_seed_${seq}`, specialInstructions: "",
           scheduledFor: opts.scheduledFor ?? null, groupId: null, groupMembers: [],
           restaurantRating: opts.rating ?? 0, dasherRatingGiven: opts.dasherRatingGiven ?? 0,
           ratedAt: opts.rating ? new Date(created.getTime() + 40 * 60 * 1000) : null,
-          cancelReason: "", etaMinutes: rest.etaMaxMinutes,
+          cancelReason: "", etaMinutes: fulfillment === "pickup" ? rest.etaMinMinutes : rest.etaMaxMinutes,
         },
       },
       { upsert: true },
@@ -509,6 +527,7 @@ async function main() {
   await seedOrder("order:past-4", "sushi-hana", ["Spicy Tuna Roll", "Salmon Nigiri (2 pc)"], { daysAgo: 14, status: "delivered", rating: 5, dasherRatingGiven: 5 });
   const active = await seedOrder("order:active-1", "golden-dragon-kitchen", ["Kung Pao Chicken", "Pork Soup Dumplings (6)"], { daysAgo: 0, status: "preparing" });
   await seedOrder("order:scheduled-1", "spice-route-indian", ["Butter Chicken", "Garlic Naan"], { daysAgo: 0, status: "scheduled", scheduledFor: new Date(now + 2 * 3600 * 1000) });
+  await seedOrder("order:pickup-1", "ember-oak-burger-co", ["Classic Smash Burger", "Hand-Cut Fries"], { daysAgo: 3, status: "delivered", rating: 5, fulfillment: "pickup" });
 
   // --- Notifications for demo customer ---
   const notifs = [

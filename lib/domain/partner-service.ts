@@ -78,10 +78,16 @@ export async function partnerStats(partnerId: string) {
     ]),
     Order.countDocuments({ restaurantId: r._id, status: { $in: ["confirmed", "preparing", "ready", "picked_up", "on_the_way"] } }),
   ]);
+  const [pickupToday, deliveryToday] = await Promise.all([
+    Order.countDocuments({ restaurantId: r._id, createdAt: { $gte: startOfDay }, fulfillment: "pickup" }),
+    Order.countDocuments({ restaurantId: r._id, createdAt: { $gte: startOfDay }, fulfillment: { $ne: "pickup" } }),
+  ]);
   return {
     restaurant: serialize(r as unknown as Record<string, unknown>),
     ordersToday: todayCount,
     activeOrders: activeCount,
     revenueCents: totalRevenue[0]?.total ?? 0,
+    pickupOrdersToday: pickupToday,
+    deliveryOrdersToday: deliveryToday,
   };
 }

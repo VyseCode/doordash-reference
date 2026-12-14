@@ -72,7 +72,8 @@ export const cartLinePatchSchema = z
 
 export const checkoutSchema = z
   .object({
-    addressId: objectId,
+    fulfillment: z.enum(["delivery", "pickup"]).default("delivery"),
+    addressId: objectId.optional(),
     tipCents: z.number().int().min(0).max(100000).default(0),
     cardNumber: z.string().trim().min(12).max(24),
     expiry: z.string().trim().min(4).max(8),
@@ -81,7 +82,15 @@ export const checkoutSchema = z
     scheduledFor: z.string().datetime().optional(),
     groupId: objectId.optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((v, ctx) => {
+    if (v.fulfillment === "delivery" && !v.addressId) {
+      ctx.addIssue({ code: "custom", path: ["addressId"], message: "Delivery address is required for delivery orders" });
+    }
+    if (v.fulfillment === "pickup" && v.groupId) {
+      ctx.addIssue({ code: "custom", path: ["groupId"], message: "Group orders are delivery-only" });
+    }
+  });
 
 export const ratingSchema = z
   .object({
