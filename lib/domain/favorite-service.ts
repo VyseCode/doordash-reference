@@ -1,4 +1,5 @@
 import { Favorite, DEFAULT_COLLECTION } from "@/models/Favorite";
+import { FavoriteCollection } from "@/models/FavoriteCollection";
 import { Restaurant, isOpenNow, type RestaurantDoc } from "@/models/Restaurant";
 import { MenuItem } from "@/models/MenuItem";
 import { connectDB } from "@/lib/db";
@@ -113,23 +114,34 @@ export async function listFavoriteItems(userId: string) {
 
 export async function listFavoriteCollections(userId: string) {
   await connectDB();
-  const favs = await Favorite.find({ userId }).select("collection restaurantId menuItemId").lean();
+  const [favs, named] = await Promise.all([
+    Favorite.find({ userId }).select("collection restaurantId menuItemId").lean(),
+    FavoriteCollection.find({ userId }).select("name").lean(),
+  ]);
   const grouped = groupByCollection(favs);
-  return grouped.map((g) => ({
-    collection: g.collection,
-    restaurantCount: g.items.filter((i) => i.restaurantId).length,
-    itemCount: g.items.filter((i) => i.menuItemId).length,
-  }));
+  const byName = new Map(grouped.map((g) => [g.collection, g]));
+  const names = new Set<string>([...byName.keys(), ...named.map((n) => normalizeCollection(n.name))]);
+  return [...names]
+    .sort((a, b) => (a === DEFAULT_COLLECTION ? -1 : b === DEFAULT_COLLECTION ? 1 : a.localeCompare(b)))
+    .map((collection) => {
+      const g = byName.get(collection);
+      return {
+        collection,
+        restaurantCount: g ? g.items.filter((i) => i.restaurantId).length : 0,
+        itemCount: g ? g.items.filter((i) => i.menuItemId).length : 0,
+      };
+    });
 }
 
 export async function createCollection(userId: string, name: string) {
   await connectDB();
   const collection = normalizeCollection(name);
   if (collection === DEFAULT_COLLECTION) throw badRequest(`"${DEFAULT_COLLECTION}" is the built-in collection`);
-  const existing = await Favorite.findOne({ userId, collection }).select("_id").lean();
+  const existing = await FavoriteCollection.findOne({ userId, name: collection }).select("_id").lean();
   if (existing) throw conflict(`Collection "${collection}" already exists`);
-  // Collections are implicit (a name on favorites); seed an empty marker via a
-  // zero-count listing is enough — return the normalized name for the client.
+  const inUse = await Favorite.findOne({ userId, collection }).select("_id").lean();
+  if (inUse) throw conflict(`Collection "${collection}" already exists`);
+  await FavoriteCollection.create({ userId, name: collection });
   return { collection, restaurantCount: 0, itemCount: 0 };
 }
 
@@ -139,8 +151,11 @@ export async function renameCollection(userId: string, from: string, to: string)
   const dest = normalizeCollection(to);
   if (source === DEFAULT_COLLECTION) throw badRequest(`The "${DEFAULT_COLLECTION}" collection cannot be renamed`);
   if (dest === source) return { from: source, to: dest, updated: 0 };
-  const clash = await Favorite.findOne({ userId, collection: dest }).select("_id").lean();
+  const clash = await FavoriteCollection.findOne({ userId, name: dest }).select("_id").lean();
   if (clash) throw conflict(`Collection "${dest}" already exists`);
+  const clashFav = await Favorite.findOne({ userId, collection: dest }).select("_id").lean();
+  if (clashFav) throw conflict(`Collection "${dest}" already exists`);
+  await FavoriteCollection.updateOne({ userId, name: source }, { $set: { name: dest } }, { upsert: true });
   const res = await Favorite.updateMany({ userId, collection: source }, { $set: { collection: dest } });
   return { from: source, to: dest, updated: res.modifiedCount };
 }
@@ -150,6 +165,7 @@ export async function deleteCollection(userId: string, name: string) {
   await connectDB();
   const collection = normalizeCollection(name);
   if (collection === DEFAULT_COLLECTION) throw badRequest(`The "${DEFAULT_COLLECTION}" collection cannot be deleted`);
+  await FavoriteCollection.deleteOne({ userId, name: collection });
   const res = await Favorite.updateMany({ userId, collection }, { $set: { collection: DEFAULT_COLLECTION } });
   return { collection, movedTo: DEFAULT_COLLECTION, moved: res.modifiedCount };
 }

@@ -11,6 +11,7 @@ import { Restaurant } from "@/models/Restaurant";
 import { MenuItem } from "@/models/MenuItem";
 import { Address } from "@/models/Address";
 import { Favorite } from "@/models/Favorite";
+import { FavoriteCollection } from "@/models/FavoriteCollection";
 import { Order } from "@/models/Order";
 import { Notification } from "@/models/Notification";
 import { GroupOrder } from "@/models/GroupOrder";
@@ -441,6 +442,15 @@ async function main() {
   }
 
   // --- Favorites for demo customer (collections + favorite dishes, issue #11) ---
+  // Migration for DBs seeded before collections existed: drop the legacy
+  // {userId, restaurantId} unique index (replaced by partial per-collection
+  // indexes) and backfill collection/menuItemId on existing docs. Idempotent.
+  await Favorite.collection.dropIndex("userId_1_restaurantId_1").catch(() => undefined);
+  await Favorite.updateMany(
+    { collection: { $exists: false } },
+    { $set: { collection: "Favorites", menuItemId: null } },
+  );
+  await Favorite.createIndexes();
   // Legacy flat favorites land in the default "Favorites" collection.
   for (const slug of ["ember-oak-burger-co", "nonna-rosa-trattoria", "sushi-hana"]) {
     await Favorite.updateOne(
@@ -450,6 +460,13 @@ async function main() {
     );
   }
   // Named collections: "Weeknight go-tos" (restaurants) + "Date night" (dishes).
+  for (const name of ["Weeknight go-tos", "Date night"]) {
+    await FavoriteCollection.updateOne(
+      { userId: customer!._id, name },
+      { $setOnInsert: { userId: customer!._id, name } },
+      { upsert: true },
+    );
+  }
   const favCollections: { slug: string; collection: string }[] = [
     { slug: "casa-verde-mexican", collection: "Weeknight go-tos" },
     { slug: "golden-dragon-kitchen", collection: "Weeknight go-tos" },
